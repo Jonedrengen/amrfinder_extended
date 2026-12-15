@@ -114,7 +114,8 @@ def create_hit_table(sample_storage: dict[str, pd.DataFrame],
 
 def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame], 
                           host_data: pd.DataFrame,
-                          header: str) -> pd.DataFrame:
+                          header: str,
+                          min_hits_per_group: int = 5) -> pd.DataFrame:
     if not header:
         raise ValueError("header must be specified")
     rows = set(host_data.iloc[:,0])
@@ -130,6 +131,16 @@ def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame],
     for id in sample_storage:
         for col in sample_storage[id][header]:
             pres_abs_table.loc[id, col] = 1
+
+    #TODO: filter columns with few hits
+    print(f"min_hits: {min_hits_per_group}")
+    # pres_abs_table = pres_abs_table.copy()
+    # for i in range(len(pres_abs_table.columns)):
+    #     if pres_abs_table.columns[i] == pres_abs_table.columns[0]:
+    #         continue
+    #     if pres_abs_table.iloc[:,i].sum() < min_hits_per_group:
+    #         pres_abs_table.drop(pres_abs_table.columns[i], axis=1, inplace=True)
+
     #print(pres_abs_table.head())
     print(f"looking at rows in amr_output for header {header!r}")
     return pres_abs_table
@@ -178,10 +189,13 @@ class Cluster:
     row_cluster: bool = False
     col_cluster: bool = True
     figsize: tuple = (12, 12)
-    legend_loc: Literal["upper left", "upper right", "best"] = "upper left"
+    legend_loc: Literal["upper left", "upper right", "best", "lower right"] = "upper left"
     fontsize: int = 6
     yticklabel: bool = False
     max_text_len: int = 20
+    legend_anchor: tuple = (1, 1)
+    xlabel: str = "Resistance"
+    ylabel: str = "samples"
 
 
 def generate_clustermap(resistance_table: pd.DataFrame, config: Cluster) -> ClusterGrid:
@@ -209,11 +223,14 @@ def generate_clustermap(resistance_table: pd.DataFrame, config: Cluster) -> Clus
         col_cluster=config.col_cluster and plot_data.shape[1] > 1, # no clustering if only 1 col
         cmap=config.cmap,
         vmin=config.vmin,
-        vmax=config.vmax
+        vmax=config.vmax,
+        yticklabels=config.yticklabel
     )
-    # x and y labels
+    
+    # manipulate the grid structure (mostly x and y labels locations and size)
     grid.ax_heatmap.tick_params(axis="y", labelsize=config.fontsize)
-    grid.ax_heatmap.tick_params(axis="x")
+    grid.ax_heatmap.set_xlabel(config.xlabel)
+    grid.ax_heatmap.set_ylabel(config.ylabel)
 
     #legend
     handles = []
@@ -221,14 +238,16 @@ def generate_clustermap(resistance_table: pd.DataFrame, config: Cluster) -> Clus
         color = group_colors[group]
         legend_item = Patch(facecolor=color, label=str(group))
         handles.append(legend_item)
-    grid.ax_heatmap.legend(handles=handles, title=str(groups.name),
-                           loc=config.legend_loc, bbox_to_anchor=(1.02, 1))
+    grid.ax_heatmap.legend(handles=handles, 
+                           title=str(groups.name),
+                           loc=config.legend_loc, 
+                           bbox_to_anchor=config.legend_anchor)
     return grid
 
 def create_figures_svgs(heat: Axes, 
+                        cluster: ClusterGrid,
                         output_dir: Path,
-                        name: str,
-                        cluster: ClusterGrid) -> None:
+                        name: str) -> None:
     heat.figure.savefig(output_dir / f"{output_dir.name}_{name}_heatmap.svg")
     cluster.savefig(output_dir / f"{output_dir.name}_{name}_clustermap.svg")
 
