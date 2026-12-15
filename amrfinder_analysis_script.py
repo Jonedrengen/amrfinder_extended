@@ -1,16 +1,13 @@
-import os, argparse, sys
+import os, argparse, sys, shutil
 from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from matplotlib.patches import Patch
 from scipy.stats import fisher_exact, chi2_contingency
-from pheatmap import pheatmap
 import seaborn as sns
 from seaborn.matrix import ClusterGrid
 from matplotlib import pyplot as plt
 from pathlib import Path
 from typing import Literal
 import pandas as pd
-import numpy as np
 from dataclasses import dataclass
 
 
@@ -22,7 +19,11 @@ AMR finder analysis script. Remeber to use optionals like --class, --element, --
 --host-file <host data> (.tsv). a tsv with ids and groups
 --output    output directory (default: output)
 
-optional: --class, --element, --subclass
+optional: 
+    --class
+    --element
+    --subclass
+    --test
 """
 
 def parse_amr_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -30,12 +31,13 @@ def parse_amr_args(argv: list[str] | None = None) -> argparse.Namespace:
     subparsers = parser.add_subparsers(dest="amrfinder", required=True)
 
     amrfinder = subparsers.add_parser("amrfinder")
-    amrfinder.add_argument("--input", help="folder with amrfinder output or singular file (.tsv) ", required=True)
+    amrfinder.add_argument("-i","--input", help="folder with amrfinder output or singular file (.tsv) ", required=True)
+    amrfinder.add_argument("-f", "--host-file", help="a grouping file containing the id and a grouping (.tsv) e.g. [Sample_id, Host]", required=True)
+    amrfinder.add_argument("-o","--output", required=True, help="output directory") 
     amrfinder.add_argument("--class", dest="by_class", help="use 'Class' header", action="store_true")
     amrfinder.add_argument("--element", dest="by_element", help="use 'Element_symbol' header", action="store_true")
     amrfinder.add_argument("--subclass", dest="by_subclass", help="use 'Subclass' header", action="store_true")
-    amrfinder.add_argument("-f", "--host-file", help="a grouping file containing the id and a grouping (.tsv) e.g. [Sample_id, Host]", required=True)
-    amrfinder.add_argument("-o","--output", required=True, help="output directory") 
+    amrfinder.add_argument("--test", help="run in test mode; will delete output", action="store_true")
     return parser.parse_args(argv) # parse_args reads argv[1:] automatically if None
 
 # for versatility
@@ -55,19 +57,6 @@ def read_amrfinder_data(path_amr: str,
     return sample_storage
 
 def read_group_data(path_group: str) -> pd.DataFrame:
-    """Read host grouping data
-
-    Args:
-        path_group (str): path to a tsv file with host info
-
-    Raises:
-        FileNotFoundError: if file not found
-        ValueError: if not 2 columns
-        ValueError: if duplicate ids
-
-    Returns:
-        pd.DataFrame: host info
-    """
     input_path = Path(path_group)
     if not input_path.exists() or not input_path.is_file():
         raise FileNotFoundError(f"{path_group} not found")
@@ -85,9 +74,10 @@ def read_group_data(path_group: str) -> pd.DataFrame:
         raise ValueError("duplicate host ids found")
     return host_data
 
-def create_hit_table(sample_storage: dict[str, pd.DataFrame], 
+def create_prevalence_table(sample_storage: dict[str, pd.DataFrame], 
                  host_data: pd.DataFrame,
-                 header: str) -> pd.DataFrame:
+                 header: str,
+                 mode: Literal["count", "proportion"] = "proportion") -> pd.DataFrame:
     if not header:
         raise ValueError("header must be specified")
     # unique rows from sample_storage for y-axis
@@ -100,17 +90,19 @@ def create_hit_table(sample_storage: dict[str, pd.DataFrame],
     columns: set[str] = set(host_data.iloc[:,1])
     print(f"group_count: {len(columns)}")
 
-    table: pd.DataFrame = pd.DataFrame(data=0, #init with zeros
+    prev_table: pd.DataFrame = pd.DataFrame(data=0, #init with zeros
                                        index=sorted(rows), 
                                        columns=sorted(columns))
-    #TODO: counts gene hits, 2 genes associated with same class, will increment with 2 in the same cell (I think that is bad)
     for i in range(len(host_data)):
         id, group = host_data.iloc[i,0], host_data.iloc[i,1]
         if id in sample_storage.keys():
-            for Class in sample_storage[id][header]:
-                table.loc[Class, group] += 1
-    table.index.name = header
-    return table
+            for Class in sample_storage[id][header].unique():
+                prev_table.loc[Class, group] += 1
+
+    if mode == "proportion":
+        prev_table = prev_table.div(prev_table.sum(axis=0), axis=1).round(3)
+    prev_table.index.name = header
+    return prev_table
 
 def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame], 
                           host_data: pd.DataFrame,
@@ -131,6 +123,8 @@ def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame],
     for id in sample_storage:
         for col in sample_storage[id][header]:
             pres_abs_table.loc[id, col] = 1
+    print(f"{header!r} across {len(rows)} ids (duplicates not counted):")
+    print(f"{pres_abs_table.iloc[:,1:].sum()}")
 
     #TODO: filter columns with few hits
     print(f"min_hits: {min_hits_per_group}")
@@ -144,17 +138,11 @@ def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame],
     #print(pres_abs_table.head())
     print(f"looking at rows in amr_output for header {header!r}")
     return pres_abs_table
-#TODO: 
-def calculate_statstistics(sample_storage: pd.DataFrame):
-    raise NotImplementedError("calculate_statstistics not implemented")
 
 #TODO:
 def calculate_fishers_exact_test(pres_abs_table: pd.DataFrame) -> pd.DataFrame:
-    assert len(pres_abs_table.iloc[:,1]) > 0, "no groups"
-    groups: list[str] = list(pres_abs_table.iloc[:,1].unique())
-    ...
+    assert len(pres_abs_table.iloc[:,1]) > 0, "no groups" 
 
-#TODO:
 @dataclass
 class HeatmapConfig:
     title: str = "Heatmap"
@@ -163,24 +151,34 @@ class HeatmapConfig:
     cmap: str = "Reds"
     ylabel: str = "samples"
 
-#TODO:
+#DEPRECATED:
 def generate_pheatmap(resistance_table: pd.DataFrame, config: HeatmapConfig) -> Axes:
     #group_cols = resistance_table.iloc[:,1].unique()
     resistance_table_clean = resistance_table.drop(resistance_table.columns[0], axis=1)
     #print(resistance_table_clean.head())
-    plot_data: pd.DataFrame = pd.DataFrame(data=resistance_table_clean, 
+    plot_data: pd.DataFrame = pd.DataFrame(data=resistance_table_clean,  
                                            index=resistance_table_clean.index,
                                            columns=resistance_table_clean.columns)
     figure, axis = plt.subplots(figsize=(config.width, config.height))
     mapped_heat: Axes = sns.heatmap(plot_data, 
                                     ax=axis,
                                     cmap=config.cmap)
-    
     return mapped_heat
 
+# proportion heatmap (presence)
+def generate_prop_heatmap(proportion_table: pd.DataFrame, config: HeatmapConfig) -> Axes:
+    assert not proportion_table.empty, "no data for heatmap"
+    assert proportion_table.shape[0] > 1, "heatmap needs more than 1 row"
+    assert proportion_table.shape[1] > 1, "heatmap needs more than 1 column"
+
+    plot_data = proportion_table.iloc[:, 1:]
+    figure, axis = plt.subplots(figsize=(config.width, config.height))
+    return sns.heatmap(plot_data, ax=axis, cmap=config.cmap)
+    
 #TODO: 
 @dataclass
 class Cluster:
+    cbar_pos: tuple | None = None
     method: str = "average"
     group_palette: str = "husl"
     cmap: str = "Reds"
@@ -196,7 +194,6 @@ class Cluster:
     legend_anchor: tuple = (1, 1)
     xlabel: str = "Resistance"
     ylabel: str = "samples"
-
 
 def generate_clustermap(resistance_table: pd.DataFrame, config: Cluster) -> ClusterGrid:
     if resistance_table.empty or resistance_table.shape[1] < 2:
@@ -217,6 +214,7 @@ def generate_clustermap(resistance_table: pd.DataFrame, config: Cluster) -> Clus
 
     grid = sns.clustermap(
         plot_data,
+        cbar_pos=config.cbar_pos,
         method=config.method,
         row_colors=row_colors,
         row_cluster=config.row_cluster,
@@ -251,9 +249,6 @@ def create_figures_svgs(heat: Axes,
     heat.figure.savefig(output_dir / f"{output_dir.name}_{name}_heatmap.svg")
     cluster.savefig(output_dir / f"{output_dir.name}_{name}_clustermap.svg")
 
-
-
-
 def main():
     #argparse and output dir
     args = parse_amr_args()
@@ -267,12 +262,15 @@ def main():
     # read data
     amr_data: dict[str, pd.DataFrame] = read_amrfinder_data(args.input)
     host_data: pd.DataFrame = read_group_data(args.host_file)
+    if len(amr_data) != len(host_data):
+        raise ValueError(f"Mismatch in AMR and host data. amr; {len(amr_data)} host; {len(host_data)}")
+    
 
     #TODO: combine output tables into one summary function
     if args.by_class:
-        class_hit_table: pd.DataFrame = create_hit_table(amr_data, host_data, "Class")
+        class_proportion_table: pd.DataFrame = create_prevalence_table(amr_data, host_data, "Class", "proportion")
         class_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Class")
-        heat_class = generate_pheatmap(class_pres_abs_table, HeatmapConfig())
+        heat_class = generate_prop_heatmap(class_proportion_table, HeatmapConfig())
         class_cluster = generate_clustermap(class_pres_abs_table, Cluster())
 
         create_figures_svgs(heat = heat_class, 
@@ -281,12 +279,12 @@ def main():
                             cluster=class_cluster)
 
         # save csvs
-        class_hit_table.to_csv(output_dir / f"{output_dir.name}_class_hit_table.csv")
+        class_proportion_table.to_csv(output_dir / f"{output_dir.name}_class_prop_table.csv")
         class_pres_abs_table.to_csv(output_dir / f"{output_dir.name}_class_pres_abs_table.csv")
     if args.by_element:
-        element_hit_table: pd.DataFrame = create_hit_table(amr_data, host_data, "Element symbol")
+        element_proportion_table: pd.DataFrame = create_prevalence_table(amr_data, host_data, "Element symbol", "proportion")
         element_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Element symbol")
-        heat_element = generate_pheatmap(element_pres_abs_table, HeatmapConfig())
+        heat_element = generate_prop_heatmap(element_proportion_table, HeatmapConfig())
         element_cluster = generate_clustermap(element_pres_abs_table, Cluster())
 
         create_figures_svgs(heat = heat_element, 
@@ -295,23 +293,25 @@ def main():
                             cluster=element_cluster)
 
         # save csvs
-        element_hit_table.to_csv(output_dir / f"{output_dir.name}_element_hit_table.csv")
+        element_proportion_table.to_csv(output_dir / f"{output_dir.name}_element_prop_table.csv")
         element_pres_abs_table.to_csv(output_dir / f"{output_dir.name}_element_pres_abs_table.csv")
     if args.by_subclass:
-        subclass_hit_table: pd.DataFrame = create_hit_table(amr_data, host_data, "Subclass")
+        subclass_proportion_table: pd.DataFrame = create_prevalence_table(amr_data, host_data, "Subclass", "proportion")
         subclass_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Subclass")
         
-        heat_subclass = generate_pheatmap(subclass_pres_abs_table, HeatmapConfig())
+        heat_subclass = generate_prop_heatmap(subclass_proportion_table, HeatmapConfig())
         subclass_cluster = generate_clustermap(subclass_pres_abs_table, Cluster())
 
         create_figures_svgs(heat = heat_subclass, 
-                            output_dir=output_dir,
-                            name="subclass",
-                            cluster=subclass_cluster)
+                            output_dir = output_dir,
+                            name = "subclass",
+                            cluster = subclass_cluster)
         ## csvs
-        subclass_hit_table.to_csv(output_dir / f"{output_dir.name}_subclass_hit_table.csv")
+        subclass_proportion_table.to_csv(output_dir / f"{output_dir.name}_subclass_prop_table.csv")
         subclass_pres_abs_table.to_csv(output_dir / f"{output_dir.name}_subclass_pres_abs_table.csv")
 
+    if args.test:
+        shutil.rmtree(output_dir)
 
 if __name__ == "__main__":
     main()
