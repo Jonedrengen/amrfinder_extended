@@ -7,3 +7,5 @@ host_data.tsv
 Nigeria_hosts.tsv
 task.md
 testing.py
+
+.DS_Store

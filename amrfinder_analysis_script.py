@@ -10,8 +10,6 @@ from typing import Literal
 import pandas as pd
 from dataclasses import dataclass
 
-
-
 """
 AMR finder analysis script. Remeber to use optionals like --class, --element, --subclass, otherwise no output is made 
 
@@ -20,11 +18,12 @@ AMR finder analysis script. Remeber to use optionals like --class, --element, --
 --output    output directory (default: output)
 
 optional: 
-    --class
-    --element
-    --subclass
-    --test
+    --class     # use 'Class' header
+    --element   # use 'Element_symbol' header
+    --subclass  # use 'Subclass' header
+    --test      # delete output if set 
 """
+
 
 def parse_amr_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -42,7 +41,7 @@ def parse_amr_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 # for versatility
 def read_amrfinder_data(path_amr: str, 
-                   suffix: str = ".tsv") -> dict[str, pd.DataFrame]:
+                        suffix: str = ".tsv") -> dict[str, pd.DataFrame]:
     input_path = Path(path_amr)
     if input_path.is_file():
         files = [input_path]
@@ -60,8 +59,13 @@ def read_group_data(path_group: str) -> pd.DataFrame:
     input_path = Path(path_group)
     if not input_path.exists() or not input_path.is_file():
         raise FileNotFoundError(f"{path_group} not found")
-    
-    host_data = pd.read_csv(path_group, sep="\t")
+
+    if input_path.suffix.lower() == ".tsv":
+        host_data = pd.read_csv(path_group, sep="\t")
+    elif input_path.suffix.lower() == ".csv":
+        host_data = pd.read_csv(path_group, sep=",")
+    else:
+        raise ValueError(f"unsupported file type: {input_path.suffix}")
     host_data.sort_values(host_data.columns[1], inplace=True)
     
     if host_data.iloc[:,1].isnull().any():
@@ -74,10 +78,9 @@ def read_group_data(path_group: str) -> pd.DataFrame:
         raise ValueError("duplicate host ids found")
     return host_data
 
-def create_prevalence_table(sample_storage: dict[str, pd.DataFrame], 
-                 host_data: pd.DataFrame,
-                 header: str,
-                 mode: Literal["count", "proportion"] = "proportion") -> pd.DataFrame:
+def create_proportion_table(sample_storage: dict[str, pd.DataFrame], 
+                            host_data: pd.DataFrame,
+                            header: str) -> pd.DataFrame:
     if not header:
         raise ValueError("header must be specified")
     # unique rows from sample_storage for y-axis
@@ -91,23 +94,24 @@ def create_prevalence_table(sample_storage: dict[str, pd.DataFrame],
     print(f"group_count: {len(columns)}")
 
     prev_table: pd.DataFrame = pd.DataFrame(data=0, #init with zeros
-                                       index=sorted(rows), 
-                                       columns=sorted(columns))
+                                            index=sorted(rows), 
+                                            columns=sorted(columns))
     for i in range(len(host_data)):
         id, group = host_data.iloc[i,0], host_data.iloc[i,1]
         if id in sample_storage.keys():
             for Class in sample_storage[id][header].unique():
                 prev_table.loc[Class, group] += 1
 
-    if mode == "proportion":
-        prev_table = prev_table.div(prev_table.sum(axis=0), axis=1).round(3)
-    prev_table.index.name = header
-    return prev_table
+    #series has labels too
+    group_sizes: pd.Series = host_data.iloc[:, 1].value_counts()
+    prop_table: pd.DataFrame = prev_table.div(group_sizes, axis=1).round(4)
+
+    prop_table.index.name = header
+    return prop_table
 
 def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame], 
                           host_data: pd.DataFrame,
-                          header: str,
-                          min_hits_per_group: int = 5) -> pd.DataFrame:
+                          header: str) -> pd.DataFrame:
     if not header:
         raise ValueError("header must be specified")
     rows = set(host_data.iloc[:,0])
@@ -119,27 +123,15 @@ def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame],
                                                 columns=sorted(columns))
     host_data = host_data.set_index(host_data.columns[0])
     pres_abs_table = host_data.join(pres_abs_table)
+    print(f"looking at rows in amr_output for header {header!r}")
 
     for id in sample_storage:
         for col in sample_storage[id][header]:
             pres_abs_table.loc[id, col] = 1
     print(f"{header!r} across {len(rows)} ids (duplicates not counted):")
-    print(f"{pres_abs_table.iloc[:,1:].sum()}")
-
-    #TODO: filter columns with few hits
-    print(f"min_hits: {min_hits_per_group}")
-    # pres_abs_table = pres_abs_table.copy()
-    # for i in range(len(pres_abs_table.columns)):
-    #     if pres_abs_table.columns[i] == pres_abs_table.columns[0]:
-    #         continue
-    #     if pres_abs_table.iloc[:,i].sum() < min_hits_per_group:
-    #         pres_abs_table.drop(pres_abs_table.columns[i], axis=1, inplace=True)
-
-    #print(pres_abs_table.head())
-    print(f"looking at rows in amr_output for header {header!r}")
     return pres_abs_table
 
-#TODO:
+#TODO: add fisher test calculation
 def calculate_fishers_exact_test(pres_abs_table: pd.DataFrame) -> pd.DataFrame:
     assert len(pres_abs_table.iloc[:,1]) > 0, "no groups" 
 
@@ -150,10 +142,14 @@ class HeatmapConfig:
     height: float = 12
     cmap: str = "Reds"
     ylabel: str = "samples"
+    annot: bool = True
+    yticklabel: bool = True
 
-#DEPRECATED:
+    # non sns.heatmap params for heatmap
+    prop_cutoff: float = 0.025 # min proportion to show
+
+# DEPRECATED: as of 15-12-2026 - use generate_prop_heatmap instead (this plot gave no info)
 def generate_pheatmap(resistance_table: pd.DataFrame, config: HeatmapConfig) -> Axes:
-    #group_cols = resistance_table.iloc[:,1].unique()
     resistance_table_clean = resistance_table.drop(resistance_table.columns[0], axis=1)
     #print(resistance_table_clean.head())
     plot_data: pd.DataFrame = pd.DataFrame(data=resistance_table_clean,  
@@ -166,16 +162,29 @@ def generate_pheatmap(resistance_table: pd.DataFrame, config: HeatmapConfig) -> 
     return mapped_heat
 
 # proportion heatmap (presence)
+#TODO: add legend with amount of cut columns
 def generate_prop_heatmap(proportion_table: pd.DataFrame, config: HeatmapConfig) -> Axes:
     assert not proportion_table.empty, "no data for heatmap"
     assert proportion_table.shape[0] > 1, "heatmap needs more than 1 row"
     assert proportion_table.shape[1] > 1, "heatmap needs more than 1 column"
 
-    plot_data = proportion_table.iloc[:, 1:]
+    plot_data = proportion_table.iloc[:,:]
+
+    # apply prop cutoff
+    print(f"applying rowwise prop cutoff: {config.prop_cutoff}")
+    plot_data_prop_cut = plot_data[plot_data.sum(axis=1) > config.prop_cutoff]
+    assert not plot_data_prop_cut.empty, f"all rows cut in heatmap by prop cutoff: {config.prop_cutoff}"
+            
     figure, axis = plt.subplots(figsize=(config.width, config.height))
-    return sns.heatmap(plot_data, ax=axis, cmap=config.cmap)
+    #print(plot_data.index.unique())
+    print(plot_data_prop_cut.columns.unique())
+    heatmap = sns.heatmap(data = plot_data_prop_cut, 
+                          ax=axis, 
+                          cmap=config.cmap, 
+                          annot=config.annot,
+                          yticklabels=config.yticklabel)
+    return heatmap
     
-#TODO: 
 @dataclass
 class Cluster:
     cbar_pos: tuple | None = None
@@ -195,6 +204,11 @@ class Cluster:
     xlabel: str = "Resistance"
     ylabel: str = "samples"
 
+    # NOT part of seaborn Clustermap, used for filtering columns
+    cutoff_hits: int = 5
+
+
+#TODO: add count on y-axis for samples, add count in legend
 def generate_clustermap(resistance_table: pd.DataFrame, config: Cluster) -> ClusterGrid:
     if resistance_table.empty or resistance_table.shape[1] < 2:
         raise ValueError("clustermap needs samples, groups, and at least one resistance column")
@@ -203,22 +217,27 @@ def generate_clustermap(resistance_table: pd.DataFrame, config: Cluster) -> Clus
 
     groups = resistance_table.iloc[:, 0]
     plot_data = resistance_table.iloc[:, 1:]
-    for header in plot_data.columns:
+    plot_data_hits_cut = plot_data.loc[:, plot_data.sum(axis=0) > config.cutoff_hits]
+    print(f"removed {plot_data.shape[1] - plot_data_hits_cut.shape[1]} cols for clustermap")
+    
+    if plot_data_hits_cut.empty:
+        raise ValueError("no resistance columns exceed the clustermap cutoff")
+    for header in plot_data_hits_cut.columns:
        new_header = header[:config.max_text_len] + "..." if len(header) > config.max_text_len else header
-       plot_data = plot_data.rename(columns={header: new_header})
-        
+       plot_data_hits_cut = plot_data_hits_cut.rename(columns={header: new_header})
+    
     group_names = groups.unique()
     colors = sns.color_palette(config.group_palette, n_colors=len(group_names))
     group_colors = dict(zip(group_names, colors))
     row_colors = groups.map(group_colors)
 
     grid = sns.clustermap(
-        plot_data,
+        plot_data_hits_cut,
         cbar_pos=config.cbar_pos,
         method=config.method,
         row_colors=row_colors,
         row_cluster=config.row_cluster,
-        col_cluster=config.col_cluster and plot_data.shape[1] > 1, # no clustering if only 1 col
+        col_cluster=config.col_cluster and plot_data_hits_cut.shape[1] > 1, # no clustering if only 1 col
         cmap=config.cmap,
         vmin=config.vmin,
         vmax=config.vmax,
@@ -242,17 +261,20 @@ def generate_clustermap(resistance_table: pd.DataFrame, config: Cluster) -> Clus
                            bbox_to_anchor=config.legend_anchor)
     return grid
 
-def create_figures_svgs(heat: Axes, 
-                        cluster: ClusterGrid,
-                        output_dir: Path,
-                        name: str) -> None:
-    heat.figure.savefig(output_dir / f"{output_dir.name}_{name}_heatmap.svg")
-    cluster.savefig(output_dir / f"{output_dir.name}_{name}_clustermap.svg")
+def write_figures_svgs(heat: Axes, 
+                       cluster: ClusterGrid,
+                       output_dir: Path,
+                       name: str) -> None:
+
+    heat.figure.savefig(output_dir / f"{output_dir.name}_{name}_heatmap.svg",
+                        bbox_inches="tight")
+    
+    cluster.savefig(output_dir / f"{output_dir.name}_{name}_clustermap.svg", 
+                    bbox_inches="tight")
 
 def main():
     #argparse and output dir
     args = parse_amr_args()
-    
     try:
         output_dir = Path(args.output)
         os.makedirs(output_dir, exist_ok=True)
@@ -262,18 +284,24 @@ def main():
     # read data
     amr_data: dict[str, pd.DataFrame] = read_amrfinder_data(args.input)
     host_data: pd.DataFrame = read_group_data(args.host_file)
-    if len(amr_data) != len(host_data):
-        raise ValueError(f"Mismatch in AMR and host data. amr; {len(amr_data)} host; {len(host_data)}")
+    if set(amr_data) > set(host_data.iloc[:,0]):
+        print("Sample mismatch detected... trying to match host data")
+        host_data_samples = list(host_data.iloc[:,0])
+        amr_data = {k:v for k,v in amr_data.items() if k in host_data_samples}
+    elif set(amr_data) < set(host_data.iloc[:,0]):
+        raise ValueError(f"AMR data missing some host samples: {set(host_data.iloc[:,0]) - set(amr_data)}")
+    else:
+        print("data read. Starting analysis...")
     
 
     #TODO: combine output tables into one summary function
     if args.by_class:
-        class_proportion_table: pd.DataFrame = create_prevalence_table(amr_data, host_data, "Class", "proportion")
+        class_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Class")
         class_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Class")
-        heat_class = generate_prop_heatmap(class_proportion_table, HeatmapConfig())
-        class_cluster = generate_clustermap(class_pres_abs_table, Cluster())
+        heat_class: Axes = generate_prop_heatmap(class_proportion_table, HeatmapConfig())
+        class_cluster: ClusterGrid = generate_clustermap(class_pres_abs_table, Cluster())
 
-        create_figures_svgs(heat = heat_class, 
+        write_figures_svgs(heat = heat_class, 
                             output_dir=output_dir,
                             name="class",
                             cluster=class_cluster)
@@ -282,12 +310,12 @@ def main():
         class_proportion_table.to_csv(output_dir / f"{output_dir.name}_class_prop_table.csv")
         class_pres_abs_table.to_csv(output_dir / f"{output_dir.name}_class_pres_abs_table.csv")
     if args.by_element:
-        element_proportion_table: pd.DataFrame = create_prevalence_table(amr_data, host_data, "Element symbol", "proportion")
+        element_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Element symbol")
         element_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Element symbol")
-        heat_element = generate_prop_heatmap(element_proportion_table, HeatmapConfig())
-        element_cluster = generate_clustermap(element_pres_abs_table, Cluster())
+        heat_element: Axes = generate_prop_heatmap(element_proportion_table, HeatmapConfig())
+        element_cluster: ClusterGrid = generate_clustermap(element_pres_abs_table, Cluster())
 
-        create_figures_svgs(heat = heat_element, 
+        write_figures_svgs(heat = heat_element, 
                             output_dir=output_dir,
                             name="element",
                             cluster=element_cluster)
@@ -296,13 +324,12 @@ def main():
         element_proportion_table.to_csv(output_dir / f"{output_dir.name}_element_prop_table.csv")
         element_pres_abs_table.to_csv(output_dir / f"{output_dir.name}_element_pres_abs_table.csv")
     if args.by_subclass:
-        subclass_proportion_table: pd.DataFrame = create_prevalence_table(amr_data, host_data, "Subclass", "proportion")
+        subclass_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Subclass")
         subclass_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Subclass")
-        
-        heat_subclass = generate_prop_heatmap(subclass_proportion_table, HeatmapConfig())
-        subclass_cluster = generate_clustermap(subclass_pres_abs_table, Cluster())
+        heat_subclass: Axes = generate_prop_heatmap(subclass_proportion_table, HeatmapConfig())
+        subclass_cluster: ClusterGrid = generate_clustermap(subclass_pres_abs_table, Cluster())
 
-        create_figures_svgs(heat = heat_subclass, 
+        write_figures_svgs(heat = heat_subclass, 
                             output_dir = output_dir,
                             name = "subclass",
                             cluster = subclass_cluster)
