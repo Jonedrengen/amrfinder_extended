@@ -107,6 +107,10 @@ def create_proportion_table(sample_storage: dict[str, pd.DataFrame],
     group_sizes: pd.Series = host_data.iloc[:, 1].value_counts()
     prop_table: pd.DataFrame = prev_table.div(group_sizes, axis=1).round(4)
 
+    #TODO: add counts to y tick labels
+    print("##############")
+    print(prop_table.columns + f"")
+
     prop_table.index.name = header
     return prop_table
 
@@ -205,7 +209,7 @@ def generate_prop_heatmap(proportion_table: pd.DataFrame, config: HeatmapConfig)
     assert proportion_table.shape[1] > 1, "heatmap needs more than 1 column"
 
     plot_data = proportion_table.iloc[:,:]
-
+    
     # apply prop cutoff
     print(f"proportion heatmap cutoff: {config.prop_cutoff!r}")
     plot_data_prop_cut = plot_data[plot_data.sum(axis=1) > config.prop_cutoff]
@@ -220,6 +224,7 @@ def generate_prop_heatmap(proportion_table: pd.DataFrame, config: HeatmapConfig)
                           cmap=config.cmap, 
                           annot=config.annot,
                           yticklabels=config.yticklabel)
+    
     return heatmap
 @dataclass
 class ClusterConfig:
@@ -289,14 +294,14 @@ def generate_clustermap(resistance_table: pd.DataFrame, config: ClusterConfig) -
     handles = []
     for group in group_names:
         color = group_colors[group]
-        legend_item = Patch(facecolor=color, label=str(group))
+        n_unique = (groups == group).sum()
+        legend_item = Patch(facecolor=color, label=str(group) + f" (n={n_unique})")
         handles.append(legend_item)
     grid.ax_heatmap.legend(handles=handles, 
                            title=str(groups.name),
                            loc=config.legend_loc, 
                            bbox_to_anchor=config.legend_anchor)
     return grid
-
 
 #TODO: process a report - create tables, figures and run fishers
 def generate_amr_report(amr_data: dict[str, pd.DataFrame],
