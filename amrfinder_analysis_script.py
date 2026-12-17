@@ -133,6 +133,12 @@ def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame],
 
 #TODO: add fisher test calculation
 def calculate_fishers_exact_test(pres_abs_table: pd.DataFrame) -> pd.DataFrame:
+    """
+    assumtions:
+    - true oddsratio for underlying distribution is 1
+    - marginals of resulting table, must be equal to 
+    """
+
     assert len(pres_abs_table.iloc[:,1]) > 0, "no groups" 
 
 @dataclass
@@ -147,19 +153,6 @@ class HeatmapConfig:
 
     # non sns.heatmap params for heatmap
     prop_cutoff: float = 0.025 # min proportion to show
-
-# DEPRECATED: as of 15-12-2026 - use generate_prop_heatmap instead (this plot gave no info)
-def generate_pheatmap(resistance_table: pd.DataFrame, config: HeatmapConfig) -> Axes:
-    resistance_table_clean = resistance_table.drop(resistance_table.columns[0], axis=1)
-    #print(resistance_table_clean.head())
-    plot_data: pd.DataFrame = pd.DataFrame(data=resistance_table_clean,  
-                                           index=resistance_table_clean.index,
-                                           columns=resistance_table_clean.columns)
-    figure, axis = plt.subplots(figsize=(config.width, config.height))
-    mapped_heat: Axes = sns.heatmap(plot_data, 
-                                    ax=axis,
-                                    cmap=config.cmap)
-    return mapped_heat
 
 # proportion heatmap (presence)
 #TODO: add legend with amount of cut columns
@@ -186,7 +179,7 @@ def generate_prop_heatmap(proportion_table: pd.DataFrame, config: HeatmapConfig)
     return heatmap
     
 @dataclass
-class Cluster:
+class ClusterConfig:
     cbar_pos: tuple | None = None
     method: str = "average"
     group_palette: str = "husl"
@@ -209,7 +202,7 @@ class Cluster:
 
 
 #TODO: add count on y-axis for samples, add count in legend
-def generate_clustermap(resistance_table: pd.DataFrame, config: Cluster) -> ClusterGrid:
+def generate_clustermap(resistance_table: pd.DataFrame, config: ClusterConfig) -> ClusterGrid:
     if resistance_table.empty or resistance_table.shape[1] < 2:
         raise ValueError("clustermap needs samples, groups, and at least one resistance column")
     if resistance_table.iloc[:, 0].isna().any():
@@ -299,7 +292,7 @@ def main():
         class_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Class")
         class_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Class")
         heat_class: Axes = generate_prop_heatmap(class_proportion_table, HeatmapConfig())
-        class_cluster: ClusterGrid = generate_clustermap(class_pres_abs_table, Cluster())
+        class_cluster: ClusterGrid = generate_clustermap(class_pres_abs_table, ClusterConfig())
 
         write_figures_svgs(heat = heat_class, 
                             output_dir=output_dir,
@@ -313,7 +306,7 @@ def main():
         element_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Element symbol")
         element_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Element symbol")
         heat_element: Axes = generate_prop_heatmap(element_proportion_table, HeatmapConfig())
-        element_cluster: ClusterGrid = generate_clustermap(element_pres_abs_table, Cluster())
+        element_cluster: ClusterGrid = generate_clustermap(element_pres_abs_table, ClusterConfig())
 
         write_figures_svgs(heat = heat_element, 
                             output_dir=output_dir,
@@ -327,7 +320,7 @@ def main():
         subclass_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Subclass")
         subclass_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Subclass")
         heat_subclass: Axes = generate_prop_heatmap(subclass_proportion_table, HeatmapConfig())
-        subclass_cluster: ClusterGrid = generate_clustermap(subclass_pres_abs_table, Cluster())
+        subclass_cluster: ClusterGrid = generate_clustermap(subclass_pres_abs_table, ClusterConfig())
 
         write_figures_svgs(heat = heat_subclass, 
                             output_dir = output_dir,
