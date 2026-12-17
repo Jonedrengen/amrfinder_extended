@@ -124,12 +124,12 @@ def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame],
                                                 columns=sorted(columns))
     host_data = host_data.set_index(host_data.columns[0])
     pres_abs_table = host_data.join(pres_abs_table)
-    print(f"looking at rows in amr_output for header {header!r}")
+    #print(f"looking at rows in amr_output for header {header!r}")
 
     for id in sample_storage:
         for col in sample_storage[id][header]:
             pres_abs_table.loc[id, col] = 1
-    print(f"{header!r} across {len(rows)} ids (duplicates not counted):")
+    #print(f"{header!r} across {len(rows)} ids (duplicates not counted):")
     return pres_abs_table
 
 # sorry for the long explanation, Jon just needed it for clarity
@@ -157,13 +157,13 @@ def calculate_fishers_exact_tests(pres_abs_table: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("need at least 2 unique groups for fisher exact test")
     if features.nunique() < 2:
         raise ValueError("need at least 2 features for fishers test")
-    print("calculating fisher exact tests..")
+    #print("calculating fisher exact tests..")
 
     list_fishers_exact_tests: list[tuple] = []
 
     for group1, group2 in combinations(groups.unique(), 2):
         for feature in features:
-            print(group1, group2, feature)
+            #print(group1, group2, feature)
             # 2 lists, 1 for each host/group, containing the presence and absence of the element
             result: list[list[int,int],list[int,int]] = [[0,0],
                                                          [0,0]]
@@ -207,8 +207,9 @@ def generate_prop_heatmap(proportion_table: pd.DataFrame, config: HeatmapConfig)
     plot_data = proportion_table.iloc[:,:]
 
     # apply prop cutoff
-    print(f"applying rowwise prop cutoff: {config.prop_cutoff}")
+    print(f"proportion heatmap cutoff: {config.prop_cutoff!r}")
     plot_data_prop_cut = plot_data[plot_data.sum(axis=1) > config.prop_cutoff]
+    print(f"cut {plot_data.shape[0] - plot_data_prop_cut.shape[0]!r} rows")
     assert not plot_data_prop_cut.empty, f"all rows cut in heatmap by prop cutoff: {config.prop_cutoff}"
             
     figure, axis = plt.subplots(figsize=(config.width, config.height))
@@ -242,7 +243,6 @@ class ClusterConfig:
     # NOT part of seaborn Clustermap, used for filtering columns
     cutoff_hits: int = 5
 
-
 #TODO: add count on y-axis for samples, add count in legend
 def generate_clustermap(resistance_table: pd.DataFrame, config: ClusterConfig) -> ClusterGrid:
     if resistance_table.empty or resistance_table.shape[1] < 2:
@@ -252,8 +252,9 @@ def generate_clustermap(resistance_table: pd.DataFrame, config: ClusterConfig) -
 
     groups = resistance_table.iloc[:, 0]
     plot_data = resistance_table.iloc[:, 1:]
+    print(f"clustermap cutoff: {plot_data.shape[1]!r}")
     plot_data_hits_cut = plot_data.loc[:, plot_data.sum(axis=0) > config.cutoff_hits]
-    print(f"removed {plot_data.shape[1] - plot_data_hits_cut.shape[1]} cols for clustermap")
+    print(f"removed {plot_data.shape[1] - plot_data_hits_cut.shape[1]!r} cols")
     
     if plot_data_hits_cut.empty:
         raise ValueError("no resistance columns exceed the clustermap cutoff")
@@ -296,29 +297,33 @@ def generate_clustermap(resistance_table: pd.DataFrame, config: ClusterConfig) -
                            bbox_to_anchor=config.legend_anchor)
     return grid
 
-def write_figures_svgs(heat: Axes, 
-                       cluster: ClusterGrid,
-                       output_dir: Path,
-                       name: str) -> None:
-
-    heat.figure.savefig(output_dir / f"{output_dir.name}_{name}_heatmap.svg",
-                        bbox_inches="tight")
-    
-    cluster.savefig(output_dir / f"{output_dir.name}_{name}_clustermap.svg", 
-                    bbox_inches="tight")
 
 #TODO: process a report - create tables, figures and run fishers
 def generate_amr_report(amr_data: dict[str, pd.DataFrame],
                         host_data: pd.DataFrame,
                         antibiotic_level: str,
                         output_dir: Path) -> None:
-    print(f"Generating AMR report: {date.today()}")
-    print(f"Antibiotic level: {antibiotic_level}")
+    print(f"Generating AMR report: {date.today()!r}", "\n")
+
+    print(f"creating output directory for {antibiotic_level!r}")
+    report_dir = output_dir / f"{antibiotic_level}"
+    os.makedirs(report_dir, exist_ok=True)
 
     # creating data for report
+    print("########### creating tables ############")
+    print(f"antibiotic level: {antibiotic_level!r}")
     proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, antibiotic_level)
+    proportion_table.to_csv(report_dir / f"{antibiotic_level}_proportion_table.csv")
     pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, antibiotic_level)
+    pres_abs_table.to_csv(report_dir /  f"{antibiotic_level}_pres_abs_table.csv")
+    fishers_tests: pd.DataFrame = calculate_fishers_exact_tests(pres_abs_table)
+    fishers_tests.to_csv(report_dir /f"{antibiotic_level}_fishers.csv", index=False)
 
+    #plots
+    heatmap: Axes = generate_prop_heatmap(proportion_table, HeatmapConfig())
+    heatmap.figure.savefig(report_dir / f"{antibiotic_level}_heatmap.svg", bbox_inches="tight")
+    clustermap: ClusterGrid = generate_clustermap(pres_abs_table, ClusterConfig())
+    clustermap.savefig(report_dir / f"{antibiotic_level}_clustermap.svg", bbox_inches="tight")
 
 def main():
     #argparse and output dir
@@ -340,53 +345,16 @@ def main():
         raise ValueError(f"AMR data missing some host samples: {set(host_data.iloc[:,0]) - set(amr_data)}")
     else:
         print("data read. Starting analysis...")
-    
 
-
-    #TODO: combine output tables into one summary function
     if args.by_class:
-        class_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Class")
-        class_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Class")
-        heat_class: Axes = generate_prop_heatmap(class_proportion_table, HeatmapConfig())
-        class_cluster: ClusterGrid = generate_clustermap(class_pres_abs_table, ClusterConfig())
-        fishers_tests = pd.DataFrame(calculate_fishers_exact_tests(class_pres_abs_table))
-
-        write_figures_svgs(heat = heat_class, 
-                            output_dir=output_dir,
-                            name="class",
-                            cluster=class_cluster)
-
-        # save csvs
-        class_proportion_table.to_csv(output_dir / f"{output_dir.name}_class_prop_table.csv")
-        class_pres_abs_table.to_csv(output_dir / f"{output_dir.name}_class_pres_abs_table.csv")
-        fishers_tests.to_csv(output_dir / f"{output_dir.name}_fishers_tests.csv", index=False)
+        generate_amr_report(amr_data=amr_data, host_data=host_data,
+                            antibiotic_level="Class", output_dir=output_dir)
     if args.by_element:
-        element_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Element symbol")
-        element_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Element symbol")
-        heat_element: Axes = generate_prop_heatmap(element_proportion_table, HeatmapConfig())
-        element_cluster: ClusterGrid = generate_clustermap(element_pres_abs_table, ClusterConfig())
-
-        write_figures_svgs(heat = heat_element, 
-                            output_dir=output_dir,
-                            name="element",
-                            cluster=element_cluster)
-
-        # save csvs
-        element_proportion_table.to_csv(output_dir / f"{output_dir.name}_element_prop_table.csv")
-        element_pres_abs_table.to_csv(output_dir / f"{output_dir.name}_element_pres_abs_table.csv")
+        generate_amr_report(amr_data=amr_data, host_data=host_data,
+                            antibiotic_level="Element symbol", output_dir=output_dir)
     if args.by_subclass:
-        subclass_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Subclass")
-        subclass_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Subclass")
-        heat_subclass: Axes = generate_prop_heatmap(subclass_proportion_table, HeatmapConfig())
-        subclass_cluster: ClusterGrid = generate_clustermap(subclass_pres_abs_table, ClusterConfig())
-
-        write_figures_svgs(heat = heat_subclass, 
-                            output_dir = output_dir,
-                            name = "subclass",
-                            cluster = subclass_cluster)
-        ## csvs
-        subclass_proportion_table.to_csv(output_dir / f"{output_dir.name}_subclass_prop_table.csv")
-        subclass_pres_abs_table.to_csv(output_dir / f"{output_dir.name}_subclass_pres_abs_table.csv")
+        generate_amr_report(amr_data=amr_data, host_data=host_data,
+                            antibiotic_level="Subclass", output_dir=output_dir)
 
     if args.test:
         shutil.rmtree(output_dir)
