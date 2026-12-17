@@ -3,12 +3,14 @@ from matplotlib.axes import Axes
 from matplotlib.patches import Patch
 from scipy.stats import fisher_exact, chi2_contingency
 import seaborn as sns
+from itertools import combinations
 from seaborn.matrix import ClusterGrid
 from matplotlib import pyplot as plt
 from pathlib import Path
 from typing import Literal
 import pandas as pd
 from dataclasses import dataclass
+from datetime import date
 
 """
 AMR finder analysis script. Remeber to use optionals like --class, --element, --subclass, otherwise no output is made 
@@ -23,7 +25,6 @@ optional:
     --subclass  # use 'Subclass' header
     --test      # delete output if set 
 """
-
 
 def parse_amr_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -131,15 +132,56 @@ def create_pres_abs_table(sample_storage: dict[str, pd.DataFrame],
     print(f"{header!r} across {len(rows)} ids (duplicates not counted):")
     return pres_abs_table
 
-#TODO: add fisher test calculation
-def calculate_fishers_exact_test(pres_abs_table: pd.DataFrame) -> pd.DataFrame:
+# sorry for the long explanation, Jon just needed it for clarity
+def calculate_fishers_exact_tests(pres_abs_table: pd.DataFrame) -> pd.DataFrame:
     """
-    assumtions:
-    - true oddsratio for underlying distribution is 1
-    - marginals of resulting table, must be equal to 
+    assumtions from https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.fisher_exact.html:
+        - true oddsratio for underlying distribution is 1
+        - marginals (totals) of resulting table, must be equal to the observed table.
+        - the stat calculated is the unconditional max likelihood estimate of the odds ratio
+        - NULL hypothesis: OR = 1 = no association. 1> means positive association.
+        - p-value of 0.05 would indicate a 5% chance of seeing the data if no association (does not work the other way around)
+    IO - fishers:
+        - 2x2 tables input
+            - 2 groups and a feature
+            - [[group1_feature_PRESENT, group1_feature_ABSENT], 
+               [group2_feature_PRESENT, group2_feature_ABSENT]]
+        - returns:
+            - odds-ratio ; the odds of a feature being present in group1 vs group2
+            - p-value    ; the chance of seeing this outcome if no assoc, if there truely is no associtation
     """
+    groups = pres_abs_table.iloc[:,0]
+    features = pres_abs_table.columns[1:]
+    
+    if groups.nunique() < 2:
+        raise ValueError("need at least 2 unique groups for fisher exact test")
+    if features.nunique() < 2:
+        raise ValueError("need at least 2 features for fishers test")
+    print("calculating fisher exact tests..")
 
-    assert len(pres_abs_table.iloc[:,1]) > 0, "no groups" 
+    list_fishers_exact_tests: list[tuple] = []
+
+    for group1, group2 in combinations(groups.unique(), 2):
+        for feature in features:
+            print(group1, group2, feature)
+            # 2 lists, 1 for each host/group, containing the presence and absence of the element
+            result: list[list[int,int],list[int,int]] = [[0,0],
+                                                         [0,0]]
+            # host 1
+            result[0][0] = sum((groups == group1) & (pres_abs_table[feature] == 1))
+            result[0][1] = sum((groups == group1) & (pres_abs_table[feature] == 0))
+            # host 2
+            result[1][0] = sum((groups == group2) & (pres_abs_table[feature] == 1))
+            result[1][1] = sum((groups == group2) & (pres_abs_table[feature] == 0))
+            #print(result)
+            
+            ods_ratio, p_val =fisher_exact(result)
+            list_fishers_exact_tests.append((group1, group2, feature, ods_ratio, p_val))
+    
+    # sort by p_value and transform to df
+    df_list_fishers = pd.DataFrame(sorted(list_fishers_exact_tests, key=lambda x: x[4]))
+    df_list_fishers.columns = ["group1","group2","feature","odds_ratio","p_val"]
+    return df_list_fishers
 
 @dataclass
 class HeatmapConfig:
@@ -156,6 +198,7 @@ class HeatmapConfig:
 
 # proportion heatmap (presence)
 #TODO: add legend with amount of cut columns
+#TODO: add counts on xaxislabels and yaxislabels
 def generate_prop_heatmap(proportion_table: pd.DataFrame, config: HeatmapConfig) -> Axes:
     assert not proportion_table.empty, "no data for heatmap"
     assert proportion_table.shape[0] > 1, "heatmap needs more than 1 row"
@@ -177,7 +220,6 @@ def generate_prop_heatmap(proportion_table: pd.DataFrame, config: HeatmapConfig)
                           annot=config.annot,
                           yticklabels=config.yticklabel)
     return heatmap
-    
 @dataclass
 class ClusterConfig:
     cbar_pos: tuple | None = None
@@ -265,6 +307,19 @@ def write_figures_svgs(heat: Axes,
     cluster.savefig(output_dir / f"{output_dir.name}_{name}_clustermap.svg", 
                     bbox_inches="tight")
 
+#TODO: process a report - create tables, figures and run fishers
+def generate_amr_report(amr_data: dict[str, pd.DataFrame],
+                        host_data: pd.DataFrame,
+                        antibiotic_level: str,
+                        output_dir: Path) -> None:
+    print(f"Generating AMR report: {date.today()}")
+    print(f"Antibiotic level: {antibiotic_level}")
+
+    # creating data for report
+    proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, antibiotic_level)
+    pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, antibiotic_level)
+
+
 def main():
     #argparse and output dir
     args = parse_amr_args()
@@ -278,14 +333,15 @@ def main():
     amr_data: dict[str, pd.DataFrame] = read_amrfinder_data(args.input)
     host_data: pd.DataFrame = read_group_data(args.host_file)
     if set(amr_data) > set(host_data.iloc[:,0]):
-        print("Sample mismatch detected... trying to match host data")
+        print("there is more amr data than host samples, grabbing mathing ones..")
         host_data_samples = list(host_data.iloc[:,0])
-        amr_data = {k:v for k,v in amr_data.items() if k in host_data_samples}
+        amr_data = {k:v for k,v in amr_data.items() if k in host_data_samples} # filtering the amr data for matches
     elif set(amr_data) < set(host_data.iloc[:,0]):
         raise ValueError(f"AMR data missing some host samples: {set(host_data.iloc[:,0]) - set(amr_data)}")
     else:
         print("data read. Starting analysis...")
     
+
 
     #TODO: combine output tables into one summary function
     if args.by_class:
@@ -293,6 +349,7 @@ def main():
         class_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Class")
         heat_class: Axes = generate_prop_heatmap(class_proportion_table, HeatmapConfig())
         class_cluster: ClusterGrid = generate_clustermap(class_pres_abs_table, ClusterConfig())
+        fishers_tests = pd.DataFrame(calculate_fishers_exact_tests(class_pres_abs_table))
 
         write_figures_svgs(heat = heat_class, 
                             output_dir=output_dir,
@@ -302,6 +359,7 @@ def main():
         # save csvs
         class_proportion_table.to_csv(output_dir / f"{output_dir.name}_class_prop_table.csv")
         class_pres_abs_table.to_csv(output_dir / f"{output_dir.name}_class_pres_abs_table.csv")
+        fishers_tests.to_csv(output_dir / f"{output_dir.name}_fishers_tests.csv", index=False)
     if args.by_element:
         element_proportion_table: pd.DataFrame = create_proportion_table(amr_data, host_data, "Element symbol")
         element_pres_abs_table: pd.DataFrame = create_pres_abs_table(amr_data, host_data, "Element symbol")
