@@ -9,3 +9,5 @@ task.md
 testing.py
 
 .DS_Store
+#tests
+test/
