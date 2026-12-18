@@ -2,6 +2,7 @@ import os, argparse, sys, shutil
 from matplotlib.axes import Axes
 from matplotlib.patches import Patch
 from scipy.stats import fisher_exact, chi2_contingency
+from scipy.stats.contingency import odds_ratio
 import seaborn as sns
 from itertools import combinations
 from seaborn.matrix import ClusterGrid
@@ -179,12 +180,14 @@ def calculate_fishers_exact_tests(pres_abs_table: pd.DataFrame) -> pd.DataFrame:
             result[1][1] = sum((groups == group2) & (pres_abs_table[feature] == 0))
             #print(result)
             
-            ods_ratio, p_val =fisher_exact(result)
-            list_fishers_exact_tests.append((group1, group2, feature, ods_ratio, p_val))
+            p_val = fisher_exact(result)
+            o_ratio = odds_ratio(result, kind="conditional")
+            o_ratio_ci = o_ratio.confidence_interval(confidence_level=0.95)
+            list_fishers_exact_tests.append((group1, group2, feature, p_val[1], o_ratio.statistic, o_ratio_ci.low, o_ratio_ci.high))
     
     # sort by p_value and transform to df
-    df_list_fishers = pd.DataFrame(sorted(list_fishers_exact_tests, key=lambda x: x[4]))
-    df_list_fishers.columns = ["group1","group2","feature","odds_ratio","p_val"]
+    df_list_fishers = pd.DataFrame(sorted(list_fishers_exact_tests, key=lambda x: x[3]))
+    df_list_fishers.columns = ["group1","group2","feature","p_val","odds_ratio","odds_ratio_ci_low","odds_ratio_ci_high"]
     return df_list_fishers
 
 @dataclass
